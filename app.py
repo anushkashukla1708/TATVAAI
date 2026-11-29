@@ -1,5 +1,8 @@
 import streamlit as st
 
+import html
+
+import llm_agent
 from food_scanner import read_label, extract_nutrients
 from tatva_engine import analyze
 
@@ -259,6 +262,11 @@ defaults = {
     "ingredients_text": "",
     "analysis": None,
     "scan_id": 0,
+    "agent_report": None,
+    "chat": [],
+    "extract_source": "",
+    "ai_on": True,
+    "language": "English",
 }
 for k, v in defaults.items():
     if k not in st.session_state:
@@ -289,6 +297,40 @@ def score_ring(title, score, verdict, tone, is_best=False):
         <div class="ring-verdict {tone}">{verdict}</div>
     </div>
     """
+
+
+@st.cache_data(ttl=15, show_spinner=False)
+def ai_status():
+    return llm_agent.status()
+
+
+def render_agent(report):
+    """The Qwen agent's plain-language explanation, with the tool trace behind it."""
+    if report is None:
+        return
+    n = report.narrative
+    esc = html.escape
+    good = "".join(f"<li>{esc(x)}</li>" for x in n.good_points)
+    watch = "".join(f"<li>{esc(x)}</li>" for x in n.watch_points)
+    tip = f'<p style="margin:10px 0 0 0;"><b>Tip:</b> {esc(n.serving_tip)}</p>' if n.serving_tip else ""
+    st.markdown(f"""
+    <div class="card" style="border-left:8px solid #8B7CF6;">
+        <div class="small-label">TATVA AI · {esc(report.model)}</div>
+        <p style="font-size:17px;font-weight:600;margin:8px 0 10px 0;">{esc(n.summary)}</p>
+        <div style="display:flex;gap:28px;flex-wrap:wrap;">
+            <div style="flex:1;min-width:220px;"><b>✅ Works</b><ul style="margin:4px 0 0 18px;">{good or '<li>Nothing stands out.</li>'}</ul></div>
+            <div style="flex:1;min-width:220px;"><b>⚠️ Watch</b><ul style="margin:4px 0 0 18px;">{watch or '<li>No major flags.</li>'}</ul></div>
+        </div>
+        {tip}
+    </div>
+    """, unsafe_allow_html=True)
+    with st.expander("How the AI agent decided"):
+        st.markdown(
+            "Qwen reads the label and calls tools. The scores, grade and risk levels come from "
+            "those tools, never from the model's own text."
+        )
+        for line in report.trace:
+            st.markdown(f"- {line}")
 
 
 def render_verdict(result):
@@ -356,6 +398,7 @@ st.markdown("""
             <span class="tag">🧬 Cancer screen</span>
             <span class="tag">🌸 Fertility screen</span>
             <span class="tag">🤖 ML Nutri-Score</span>
+            <span class="tag">🧠 Qwen AI agent</span>
         </div>
     </div>
     <div class="hero-right">
@@ -374,9 +417,10 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 
-tab_scan, tab_insights, tab_guide = st.tabs([
+tab_scan, tab_insights, tab_chat, tab_guide = st.tabs([
     "📸  SCAN FOOD",
     "🏆  MY RESULTS",
+    "💬  ASK TATVA",
     "🔎  LABEL SCHOOL",
 ])
 
@@ -393,6 +437,17 @@ with tab_scan:
         'Include the ingredients list too if you can: it powers the safety screen.</div>',
         unsafe_allow_html=True,
     )
+
+    _status = ai_status()
+    with st.expander("🤖  AI engine: Qwen via Ollama", expanded=not _status["available"]):
+        st.toggle("Use the Qwen AI agent (reads the label, explains the result, answers questions)", key="ai_on")
+        st.selectbox("Explain in", ["English", "Hinglish"], key="language")
+        if _status["available"]:
+            st.success(_status["message"])
+        else:
+            st.warning(_status["message"] + " Tatva still works with its rule-based reader, "
+                       "but without the AI explanation and chat.")
+            st.code(f"ollama pull {llm_agent.MODEL}", language="bash")
 
     uploaded_file = st.file_uploader(
         "Upload nutrition label",
@@ -420,14 +475,28 @@ with tab_scan:
                                 "and can take 2-3 minutes. Later scans take about 20-40 seconds."):
                     try:
                         text = read_label(uploaded_file)
-                        nutrients = extract_nutrients(text)
+
+                        nutrients, source = None, "rule-based parser"
+                        if st.session_state.ai_on and ai_status()["available"]:
+                            try:
+                                with st.spinner("Qwen is reading the extracted text..."):
+                                    facts = llm_agent.extract_facts(text)
+                                nutrients = facts.to_app_dict()
+                                st.session_state.ingredients_text = facts.ingredients
+                                source = f"Qwen ({llm_agent.MODEL}) with Pydantic checks"
+                            except llm_agent.LLMError as e:
+                                st.warning(f"Qwen could not read this label, so the rule-based parser was used. ({e})")
+                        if nutrients is None:
+                            nutrients = extract_nutrients(text)
 
                         st.session_state.ocr_text = text
                         st.session_state.nutrients = nutrients
+                        st.session_state.extract_source = source
                         st.session_state.analysis = None
+                        st.session_state.agent_report = None
                         st.session_state.scan_id += 1
 
-                        st.success("Label scanned. Review the values below.")
+                        st.success(f"Label scanned using the {source}. Review the values below.")
                     except Exception as e:
                         st.error("The label could not be read. Try a clearer image.")
                         st.caption(f"Technical detail: {e}")
@@ -516,6 +585,18 @@ with tab_scan:
                     st.error("Analysis could not be completed.")
                     st.caption(f"Technical detail: {e}")
 
+                st.session_state.agent_report = None
+                st.session_state.chat = []
+                if st.session_state.analysis is not None and st.session_state.ai_on and ai_status()["available"]:
+                    try:
+                        with st.spinner("Tatva's AI agent is checking the label (can take a minute on a laptop)..."):
+                            st.session_state.agent_report = llm_agent.run_agent(
+                                edited, ingredients_text, st.session_state.language,
+                                label_text=st.session_state.ocr_text,
+                            )
+                    except llm_agent.LLMError as e:
+                        st.warning(f"The AI explanation is unavailable, but the scores below are complete. ({e})")
+
         with st.expander("View text detected by OCR"):
             st.text(st.session_state.ocr_text or "No extracted text available.")
 
@@ -523,6 +604,7 @@ with tab_scan:
         if st.session_state.analysis is not None:
             st.markdown("---")
             render_verdict(st.session_state.analysis)
+            render_agent(st.session_state.agent_report)
             st.caption("Full details (score rings, ML grade, nutrient notes) are in the MY RESULTS tab.")
 
 
@@ -556,6 +638,7 @@ with tab_insights:
         best = result["best"]
 
         render_verdict(result)
+        render_agent(st.session_state.agent_report)
 
         # ---- auto-detected profile
         best_line = {
@@ -723,7 +806,63 @@ with tab_insights:
 
 
 # ===================================================
-# TAB 3: LABEL GUIDE
+# TAB 3: ASK TATVA (chat with the Qwen agent)
+# ===================================================
+
+with tab_chat:
+
+    st.markdown('<div class="section-title">Ask Tatva</div>', unsafe_allow_html=True)
+    st.markdown(
+        '<div class="section-subtitle">Ask follow-up questions about the snack you just scanned. '
+        'Answers come only from its report.</div>',
+        unsafe_allow_html=True,
+    )
+
+    _report = st.session_state.agent_report
+
+    if _report is None:
+        st.markdown("""
+        <div class="card">
+            <h3 style="margin-top:0;">No snack to talk about yet</h3>
+            <p style="color:#7C6C8A;">Scan a label and press <b>Confirm &amp; Score</b> with the
+            Qwen AI agent switched on (see the AI engine box in the SCAN FOOD tab).</p>
+        </div>
+        """, unsafe_allow_html=True)
+    else:
+        st.caption(f"Verdict being discussed: {_report.headline}")
+
+        for turn in st.session_state.chat:
+            with st.chat_message(turn["role"]):
+                st.write(turn["content"])
+
+        with st.form("chat_form", clear_on_submit=True):
+            question = st.text_input(
+                "Your question",
+                placeholder="Can I eat this every day? Is it okay after a workout?",
+            )
+            sent = st.form_submit_button("Ask Tatva", use_container_width=True)
+
+        if sent and question.strip():
+            q = question.strip()
+            past = list(st.session_state.chat)
+            st.session_state.chat.append({"role": "user", "content": q})
+            try:
+                with st.spinner("Tatva is thinking..."):
+                    reply = llm_agent.answer(_report, past, q)
+            except llm_agent.LLMError as e:
+                reply = f"Sorry, I could not answer that right now. ({e})"
+            st.session_state.chat.append({"role": "assistant", "content": reply})
+            st.rerun()
+
+        st.markdown(
+            '<div class="disclaimer">Tatva explains what is on the label. It is not medical advice. '
+            'For health conditions, pregnancy or fertility planning, ask a doctor or dietitian.</div>',
+            unsafe_allow_html=True,
+        )
+
+
+# ===================================================
+# TAB 4: LABEL GUIDE
 # ===================================================
 
 with tab_guide:
@@ -796,7 +935,7 @@ st.markdown("""
         An educational nutrition-information project, not medical advice.</div>
     </div>
     <div class="src">
-        <span>Data: Open Food Facts</span><span>WHO</span><span>IARC</span><span>EFSA</span><span>FDA</span>
+        <span>Data: Open Food Facts</span><span>Qwen via Ollama</span><span>WHO</span><span>IARC</span><span>EFSA</span><span>FDA</span>
     </div>
 </div>
 """, unsafe_allow_html=True)

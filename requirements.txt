@@ -7,3 +7,5 @@ requests
 pillow
 opencv-python-headless
 easyocr
+ollama>=0.5
+pydantic>=2

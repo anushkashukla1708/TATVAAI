@@ -34,6 +34,8 @@ PACKAGES = {
     "PIL": "pillow",
     "cv2": "opencv-python-headless",
     "easyocr": "easyocr",
+    "ollama": "ollama>=0.5",
+    "pydantic": "pydantic>=2",
 }
 
 
@@ -128,6 +130,19 @@ def main():
             print("The app will still run using the rule-based scores only.")
     else:
         print("No dataset, skipping training.")
+
+    print("\nChecking the Qwen AI engine (Ollama)")
+    print("-" * 60)
+    try:
+        import llm_agent
+        s = llm_agent.status()
+        print(s["message"])
+        if not s["available"]:
+            print("The app will still run, without the AI explanation and chat.")
+            print("To switch it on: install Ollama from https://ollama.com/download, then run:")
+            print(f"    ollama pull {llm_agent.MODEL}")
+    except Exception as e:
+        print(f"Could not check Ollama: {e}")
 
     step(4, "Starting Tatva")
     ensure_streamlit_credentials()

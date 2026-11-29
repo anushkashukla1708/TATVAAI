@@ -16,3 +16,13 @@ __pycache__/
 # OS files
 .DS_Store
 Thumbs.db
+# Training checkpoints
+models/qwen-label-lora.zip
+models/qwen-label-lora/checkpoint-304/
+models/qwen-label-lora/adapter_model.safetensors
+
+# Python
+__pycache__/
+*.pyc
+venv/
+.venv/

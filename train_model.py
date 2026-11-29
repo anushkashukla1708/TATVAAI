@@ -1,190 +1,79 @@
-
 import os
-import json
-import joblib
 import pandas as pd
-
+import numpy as np
+import joblib
 from sklearn.model_selection import train_test_split
-from sklearn.ensemble import RandomForestClassifier
-from sklearn.metrics import accuracy_score, classification_report
+from sklearn.ensemble import HistGradientBoostingClassifier
+from sklearn.metrics import classification_report
+
+os.makedirs("models", exist_ok=True)
+
+# 1. Load and clean
+df = pd.read_csv("data/nutrition_dataset.csv")
+df = df.rename(columns={
+    "energy-kcal_100g": "kcal",
+    "proteins_100g": "protein",
+    "carbohydrates_100g": "carbs",
+    "sugars_100g": "sugar",
+    "fat_100g": "fat",
+    "saturated-fat_100g": "sat_fat",
+    "fiber_100g": "fiber",
+    "sodium_100g": "sodium",
+})
+FEATURES = ["kcal", "protein", "carbs", "sugar", "fat", "sat_fat", "fiber", "sodium"]
+
+df = df.dropna(subset=["nutriscore_grade"] + FEATURES)
+df["nutriscore_grade"] = df["nutriscore_grade"].str.lower().str.strip()
+df = df[df["nutriscore_grade"].isin(list("abcde"))]
+df = df[(df[FEATURES] >= 0).all(axis=1) & (df["kcal"] < 900) & (df["carbs"] <= 100)]
+print(f"Clean rows: {len(df)}")
 
 
-# Dataset and model paths
-DATA_PATH = "data/nutrition_dataset.csv"
-MODEL_PATH = "models/food_classifier.pkl"
-REPORT_PATH = "models/evaluation.json"
+# 2. Labels generated from rules (replace with your tatva_engine rules later)
+def diabetes_risk(r):
+    score = 0
+    score += 2 if r.sugar > 15 else 1 if r.sugar > 5 else 0
+    score += 2 if r.carbs > 60 else 1 if r.carbs > 40 else 0
+    score += 1 if r.sat_fat > 5 else 0
+    score -= 1 if r.fiber > 5 else 0
+    return "high" if score >= 4 else "medium" if score >= 2 else "low"
 
 
-# Features used for training
-FEATURES = [
-    "energy-kcal_100g",
-    "proteins_100g",
-    "carbohydrates_100g",
-    "sugars_100g",
-    "fat_100g",
-    "saturated-fat_100g",
-    "fiber_100g",
-    "sodium_mg_100g"
-]
-
-TARGET = "nutriscore_grade"
+def goal_fit(r):
+    if r.protein >= 12 and r.sugar < 10:
+        return "muscle_gain"
+    if r.kcal < 200 and r.fiber >= 3 and r.sugar < 8:
+        return "fat_loss"
+    return "neutral"
 
 
-def main():
+df["diabetes_risk"] = df.apply(diabetes_risk, axis=1)
+df["goal_fit"] = df.apply(goal_fit, axis=1)
 
-    # Check whether the dataset exists
-    if not os.path.exists(DATA_PATH):
-        print("ERROR: Dataset not found!")
-        print("Place nutrition_dataset.csv inside the data folder.")
-        return
 
-    # Read dataset
-    df = pd.read_csv(DATA_PATH, low_memory=False)
-
-    # Required original dataset columns
-    required_columns = [
-        "energy-kcal_100g",
-        "proteins_100g",
-        "carbohydrates_100g",
-        "sugars_100g",
-        "fat_100g",
-        "saturated-fat_100g",
-        "fiber_100g",
-        "sodium_100g",
-        "nutriscore_grade"
-    ]
-
-    # Check missing columns
-    missing = [
-        col for col in required_columns
-        if col not in df.columns
-    ]
-
-    if missing:
-        print("ERROR: Missing columns:", missing)
-        return
-
-    # Convert nutrient columns to numbers
-    for col in required_columns[:-1]:
-        df[col] = pd.to_numeric(
-            df[col],
-            errors="coerce"
-        )
-
-    # Clean Nutri-Score labels
-    df[TARGET] = (
-        df[TARGET]
-        .astype(str)
-        .str.strip()
-        .str.lower()
+# 3. Train one model per target
+def train(target):
+    X, y = df[FEATURES], df[target]
+    X_tr, X_te, y_tr, y_te = train_test_split(
+        X, y, test_size=0.2, random_state=42, stratify=y
     )
-
-    # Keep valid grades
-    df = df[
-        df[TARGET].isin(["a", "b", "c", "d", "e"])
-    ].copy()
-
-    # Open Food Facts sodium_100g is in grams per 100 g.
-    # Convert it to milligrams per 100 g.
-    df["sodium_mg_100g"] = df["sodium_100g"] * 1000
-
-    # Remove rows with missing feature values
-    df = df.dropna(
-        subset=FEATURES + [TARGET]
-    )
-
-    if len(df) < 50:
-        print("ERROR: Not enough valid training rows.")
-        print("Please use at least 50 valid labelled products.")
-        return
-
-    # Separate features and target
-    X = df[FEATURES]
-    y = df[TARGET]
-
-    # Check that every grade has enough samples
-    if y.value_counts().min() < 2:
-        print("ERROR: Some grades have fewer than 2 samples.")
-        print("Use a larger dataset with more grade examples.")
-        return
-
-    # Split dataset into training and testing data
-    X_train, X_test, y_train, y_test = train_test_split(
-        X,
-        y,
-        test_size=0.2,
-        random_state=42,
-        stratify=y
-    )
-
-    # Create Random Forest model
-    model = RandomForestClassifier(
-        n_estimators=200,
-        random_state=42,
-        class_weight="balanced",
-        n_jobs=-1
-    )
-
-    # Train the model
-    print("Training model...")
-    model.fit(X_train, y_train)
-
-    # Test the model
-    predictions = model.predict(X_test)
-
-    accuracy = accuracy_score(
-        y_test,
-        predictions
-    )
-
-    report = classification_report(
-        y_test,
-        predictions,
-        output_dict=True,
-        zero_division=0
-    )
-
-    # Create models folder
-    os.makedirs("models", exist_ok=True)
-
-    # Save trained model and feature names
-    joblib.dump(
-        {
-            "model": model,
-            "features": FEATURES
-        },
-        MODEL_PATH
-    )
-
-    # Save evaluation report
-    with open(
-        REPORT_PATH,
-        "w",
-        encoding="utf-8"
-    ) as file:
-
-        json.dump(
-            {
-                "accuracy": accuracy,
-                "rows_used": len(df),
-                "classification_report": report
-            },
-            file,
-            indent=2
-        )
-
-    print("\nMODEL TRAINING COMPLETED!")
-    print("-------------------------")
-    print("Rows used:", len(df))
-    print("Test accuracy:", round(accuracy * 100, 2), "%")
-    print("Model saved:", MODEL_PATH)
-    print("Report saved:", REPORT_PATH)
-
-    print("\nNote:")
-    print(
-        "This model learns to predict existing Nutri-Score grades."
-    )
+    model = HistGradientBoostingClassifier(random_state=42).fit(X_tr, y_tr)
+    print(f"\n=== {target} ===")
+    print(classification_report(y_te, model.predict(X_te)))
+    joblib.dump(model, f"models/{target}.joblib")
 
 
-if __name__ == "__main__":
-    main()
+for t in ["nutriscore_grade", "diabetes_risk", "goal_fit"]:
+    train(t)
+
+joblib.dump(FEATURES, "models/features.joblib")
+print("\nSaved models to models/")
+
+# 4. Quick test on one food (per 100g)
+sample = pd.DataFrame([{
+    "kcal": 520, "protein": 6, "carbs": 62, "sugar": 38,
+    "fat": 27, "sat_fat": 10, "fiber": 3, "sodium": 0.1,
+}])[FEATURES]
+for t in ["nutriscore_grade", "diabetes_risk", "goal_fit"]:
+    m = joblib.load(f"models/{t}.joblib")
+    print(t, "->", m.predict(sample)[0])
