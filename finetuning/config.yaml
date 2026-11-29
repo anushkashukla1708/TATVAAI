@@ -1,0 +1,50 @@
+# TATVA Qwen2.5 QLoRA Fine-Tuning Configuration
+
+model:
+  base_model_name: "Qwen/Qwen2.5-3B-Instruct"
+  # Alternative for very tight VRAM: "Qwen/Qwen2.5-1.5B-Instruct"
+  max_seq_length: 768
+  trust_remote_code: false
+
+quantization:
+  load_in_4bit: true
+  bnb_4bit_quant_type: "nf4"
+  bnb_4bit_use_double_quant: true
+  # Automatically upgraded to bfloat16 if GPU supports bf16 (L4/A100), else float16 (T4)
+  bnb_4bit_compute_dtype: "float16"
+
+lora:
+  r: 16
+  lora_alpha: 32
+  lora_dropout: 0.05
+  bias: "none"
+  task_type: "CAUSAL_LM"
+  target_modules:
+    - "q_proj"
+    - "k_proj"
+    - "v_proj"
+    - "o_proj"
+    - "gate_proj"
+    - "up_proj"
+    - "down_proj"
+
+data:
+  train_file: "data/finetuning/train_nutrition_v2.jsonl"
+  val_file: "data/finetuning/val_nutrition_v2.jsonl"
+
+training:
+  output_dir: "outputs/tatva-qwen2.5-3b-lora"
+  num_train_epochs: 2
+  per_device_train_batch_size: 4
+  per_device_eval_batch_size: 4
+  gradient_accumulation_steps: 4
+  learning_rate: 2.0e-4
+  weight_decay: 0.01
+  warmup_ratio: 0.05
+  lr_scheduler_type: "cosine"
+  logging_steps: 20
+  eval_steps: 50
+  save_steps: 100
+  save_total_limit: 2
+  seed: 42
+  optim: "paged_adamw_8bit"

@@ -26,3 +26,7 @@ __pycache__/
 *.pyc
 venv/
 .venv/
+
+# Fine-tuning generated datasets, checkpoints, and outputs
+data/finetuning/
+outputs/

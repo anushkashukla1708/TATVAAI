@@ -1,0 +1,9 @@
+# Ollama Modelfile for loading TATVA's fine-tuned Qwen2.5-3B LoRA adapter
+# Usage:
+#   ollama create tatva-qwen -f finetuning/Modelfile.example
+#   set TATVA_LLM=tatva-qwen   (Windows) / export TATVA_LLM=tatva-qwen (Linux/macOS)
+#   streamlit run app.py
+
+FROM qwen2.5:3b
+ADAPTER ./outputs/tatva-qwen2.5-3b-lora/final_adapter
+PARAMETER temperature 0
